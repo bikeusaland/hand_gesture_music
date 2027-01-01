@@ -8,13 +8,18 @@ let debugInfo;
 let startButton;
 let stopButton;
 let instrumentSelect;
+let scaleSelect;
+let statusMessage;
+let isRunning = false;
 
 // Music variables
 let synth;
+let synthReady = false; // False while an instrument's samples are loading
 let isPlaying = false;
 let lastNoteTime = 0;
 let currentNotes = [];
 let lastFingerPositions = null;
+let bassReleaseTimer = null;
 
 // Notes for different scales
 const scales = {
@@ -22,7 +27,8 @@ const scales = {
     gMajor: ['G3', 'A3', 'B3', 'C4', 'D4', 'E4', 'F#4', 'G4'],
     fMajor: ['F3', 'G3', 'A3', 'Bb3', 'C4', 'D4', 'E4', 'F4'],
     dMinor: ['D3', 'E3', 'F3', 'G3', 'A3', 'Bb3', 'C4', 'D4'],
-    aMinor: ['A3', 'B3', 'C4', 'D4', 'E4', 'F4', 'G4', 'A4']
+    aMinor: ['A3', 'B3', 'C4', 'D4', 'E4', 'F4', 'G4', 'A4'],
+    cPentatonic: ['C4', 'D4', 'E4', 'G4', 'A4', 'C5', 'D5', 'E5']
 };
 
 // Current scale
@@ -31,7 +37,8 @@ let currentScale = scales.cMajor;
 // Instrument configurations
 const instruments = {
     piano: {
-        create: () => new Tone.Sampler({
+        needsLoading: true,
+        create: (onload, onerror) => new Tone.Sampler({
             urls: {
                 C4: "C4.mp3",
                 "D#4": "Ds4.mp3",
@@ -39,6 +46,8 @@ const instruments = {
                 A4: "A4.mp3",
             },
             baseUrl: "https://tonejs.github.io/audio/salamander/",
+            onload,
+            onerror,
         }).toDestination(),
     },
     synth: {
@@ -141,6 +150,8 @@ function initializeElements() {
     startButton = document.getElementById('start-btn');
     stopButton = document.getElementById('stop-btn');
     instrumentSelect = document.getElementById('instrument-select');
+    scaleSelect = document.getElementById('scale-select');
+    statusMessage = document.getElementById('status');
 }
 
 // Set up event listeners
@@ -148,6 +159,10 @@ function setupEventListeners() {
     startButton.addEventListener('click', startCamera);
     stopButton.addEventListener('click', stopCamera);
     instrumentSelect.addEventListener('change', changeInstrument);
+    scaleSelect.addEventListener('change', changeScale);
+
+    // Browsers can restore a previous selection on reload, so sync with it
+    changeScale();
 }
 
 // Initialize hand tracking with MediaPipe
@@ -186,6 +201,7 @@ function startCamera() {
         changeInstrument();
         
         // Start the camera
+        isRunning = true;
         camera.start()
             .then(() => {
                 startButton.disabled = true;
@@ -193,6 +209,7 @@ function startCamera() {
                 console.log('Camera started');
             })
             .catch(error => {
+                isRunning = false;
                 console.error('Error starting camera:', error);
                 alert('Error starting camera. Please make sure you have granted camera permissions.');
             });
@@ -204,112 +221,171 @@ function startCamera() {
 
 // Stop the camera
 function stopCamera() {
+    isRunning = false;
     camera.stop();
     startButton.disabled = false;
     stopButton.disabled = true;
     
-    // Stop any playing notes
-    if (synth) {
-        synth.releaseAll();
-    }
+    releaseNotes();
+    lastFingerPositions = null;
     
     // Clear the canvas
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
     console.log('Camera stopped');
 }
 
-// Change the instrument
-function changeInstrument() {
-    const selectedInstrument = instrumentSelect.value;
-    
-    // Release any playing notes if synth exists
+// Release any playing notes, for both polyphonic and monophonic synths
+function releaseNotes() {
+    clearTimeout(bassReleaseTimer);
     if (synth) {
-        // Make sure to properly release notes for both types of synths
         if (synth.releaseAll) {
             synth.releaseAll();
-        } else if (synth.triggerRelease) {
+        } else {
             synth.triggerRelease();
         }
-        
-        // Dispose the old synth to free resources and prevent conflicts
-        if (synth.dispose) {
-            synth.dispose();
-            console.log('Disposed old synth');
-        }
     }
-    
-    // Reset state
     isPlaying = false;
     currentNotes = [];
+}
+
+// Change the scale
+function changeScale() {
+    releaseNotes();
+    currentScale = scales[scaleSelect.value];
+}
+
+// Change the instrument
+async function changeInstrument() {
+    const selectedInstrument = instrumentSelect.value;
+    const instrument = instruments[selectedInstrument];
     
-    console.log(`Creating ${selectedInstrument} instrument...`);
+    releaseNotes();
+    
+    // Dispose the old synth to free resources and prevent conflicts
+    if (synth) {
+        synth.dispose();
+    }
+    synth = null;
+    synthReady = false;
+    
+    let newSynth = null;
+    const loading = new Promise((resolve, reject) => {
+        newSynth = instrument.create(resolve, reject);
+        if (!instrument.needsLoading) resolve();
+    });
+    synth = newSynth;
+    setStatus(instrument.needsLoading ? `Loading ${selectedInstrument} sounds…` : '');
     
     try {
-        // Create the new instrument
-        synth = instruments[selectedInstrument].create();
-        console.log(`Changed instrument to ${selectedInstrument}`, synth);
-        
-        // Test the instrument with a simple note after a short delay
-        // to allow samples to load if needed
-        setTimeout(() => {
-            if (Tone.context.state === 'running') {
-                try {
-                    // Use different approach based on synth type
-                    if (selectedInstrument === 'bass') {
-                        synth.triggerAttackRelease("C3", "8n");
-                    } else {
-                        synth.triggerAttackRelease(["C4", "E4", "G4"], "8n");
-                    }
-                    console.log(`Played test note(s) with ${selectedInstrument}`);
-                } catch (e) {
-                    console.error("Error playing test note:", e);
-                    // Try with a fallback synth if the instrument fails
-                    const fallbackSynth = new Tone.Synth().toDestination();
-                    fallbackSynth.triggerAttackRelease("C4", "8n");
-                    console.log("Played test note with fallback synth");
-                }
-            }
-        }, 500);
+        await loading;
+        // Another instrument may have been picked while this one was loading
+        if (synth !== newSynth) return;
+        setStatus('');
     } catch (error) {
+        if (synth !== newSynth) return;
         console.error(`Error creating instrument ${selectedInstrument}:`, error);
-        // Create a fallback synth
-        synth = new Tone.Synth().toDestination();
-        console.log("Created fallback synth due to error");
+        if (newSynth) newSynth.dispose();
+        synth = instruments.synth.create();
+        setStatus(`Couldn't load the ${selectedInstrument} sounds, so the synth is playing instead.`);
     }
+    
+    synthReady = true;
+    playTestNotes();
+}
+
+// Play a short sound so the user can hear the selected instrument
+function playTestNotes() {
+    if (Tone.context.state !== 'running') return;
+    
+    // Only polyphonic instruments have releaseAll
+    if (synth.releaseAll) {
+        synth.triggerAttackRelease(["C4", "E4", "G4"], "8n");
+    } else {
+        synth.triggerAttackRelease("C3", "8n");
+    }
+}
+
+// Show a message under the controls
+function setStatus(message) {
+    statusMessage.textContent = message;
 }
 
 // Process hand tracking results
 function onHandResults(results) {
-    // Draw the video frame
-    canvasCtx.save();
+    // A frame can still be in flight when the camera is stopped
+    if (!isRunning) return;
+
     canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
-    canvasCtx.drawImage(
-        results.image, 0, 0, canvasElement.width, canvasElement.height
-    );
+
+    // Draw the video frame
+    drawMirrored(() => {
+        canvasCtx.drawImage(
+            results.image, 0, 0, canvasElement.width, canvasElement.height
+        );
+    });
+
+    drawNoteBands();
 
     if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
         // Draw hand landmarks
-        for (const landmarks of results.multiHandLandmarks) {
-            drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00FF00', lineWidth: 5 });
-            drawLandmarks(canvasCtx, landmarks, { color: '#FF0000', lineWidth: 2 });
-        }
+        drawMirrored(() => {
+            for (const landmarks of results.multiHandLandmarks) {
+                drawConnectors(canvasCtx, landmarks, HAND_CONNECTIONS, { color: '#00FF00', lineWidth: 5 });
+                drawLandmarks(canvasCtx, landmarks, { color: '#FF0000', lineWidth: 2 });
+            }
+        });
 
         // Play music based on hand position
         playMusicFromHandPosition(results.multiHandLandmarks[0]);
     } else {
+        // Forget the old position so a returning hand doesn't trigger notes
+        lastFingerPositions = null;
+
         // Stop playing if no hands are detected
-        if (synth && isPlaying) {
-            // Handle both polyphonic and monophonic synths
-            if (synth.releaseAll) {
-                synth.releaseAll();
-            } else if (synth.triggerRelease) {
-                synth.triggerRelease();
-            }
-            isPlaying = false;
-            currentNotes = [];
+        if (isPlaying) {
+            releaseNotes();
             console.log('No hand detected, stopped all notes');
         }
     }
+}
+
+// Run a drawing function flipped horizontally, so the view acts like a mirror
+function drawMirrored(draw) {
+    canvasCtx.save();
+    canvasCtx.translate(canvasElement.width, 0);
+    canvasCtx.scale(-1, 1);
+    draw();
+    canvasCtx.restore();
+}
+
+// Draw a labeled band for each note, highlighting the ones being played
+function drawNoteBands() {
+    const { width, height } = canvasElement;
+    const bandHeight = height / currentScale.length;
+
+    canvasCtx.save();
+    canvasCtx.font = 'bold 18px Arial, sans-serif';
+    canvasCtx.textBaseline = 'middle';
+    canvasCtx.lineWidth = 1;
+
+    currentScale.forEach((note, index) => {
+        // The lowest note is at the bottom of the frame
+        const top = height - (index + 1) * bandHeight;
+
+        if (currentNotes.includes(note)) {
+            canvasCtx.fillStyle = 'rgba(52, 152, 219, 0.45)';
+            canvasCtx.fillRect(0, top, width, bandHeight);
+        }
+
+        canvasCtx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        canvasCtx.strokeRect(0, top, width, bandHeight);
+
+        // Dark backing keeps the label readable over any video
+        canvasCtx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+        canvasCtx.fillRect(0, top, 48, bandHeight);
+        canvasCtx.fillStyle = 'white';
+        canvasCtx.fillText(note, 10, top + bandHeight / 2);
+    });
 
     canvasCtx.restore();
 }
@@ -318,6 +394,9 @@ function onHandResults(results) {
 function playMusicFromHandPosition(landmarks) {
     // Calculate finger positions
     const fingerPositions = calculateFingerPositions(landmarks);
+    
+    // Display debug info before the last positions are overwritten below
+    updateDebugInfo(fingerPositions);
     
     // Check if we have previous finger positions to compare
     if (lastFingerPositions) {
@@ -333,9 +412,6 @@ function playMusicFromHandPosition(landmarks) {
     
     // Update last finger positions
     lastFingerPositions = fingerPositions;
-    
-    // Display debug info
-    updateDebugInfo(fingerPositions);
 }
 
 // Calculate positions of each finger
@@ -373,6 +449,7 @@ function calculateFingerPositions(landmarks) {
             x: tip.x,
             y: tip.y,
             z: tip.z,
+            base,
             relativeX,
             relativeY,
             relativeZ,
@@ -425,12 +502,13 @@ function isPalmMovingSignificantly(currentPositions, lastPositions) {
     let totalMovement = 0;
     const palmMovementThreshold = 0.02;
     
-    // Use the first knuckle of each finger as reference points for palm movement
-    const fingerBases = [0, 1, 2, 3, 4]; // Using all fingers
+    // Use the base knuckles as reference points. The thumb (0) is left out
+    // because its base moves along with the thumb itself.
+    const fingerBases = [1, 2, 3, 4];
     
     for (const i of fingerBases) {
-        const current = currentPositions[i];
-        const last = lastPositions[i];
+        const current = currentPositions[i].base;
+        const last = lastPositions[i].base;
         
         // Calculate base movement
         const movement = Math.sqrt(
@@ -454,15 +532,11 @@ function isPalmMovingSignificantly(currentPositions, lastPositions) {
 
 // Play notes for the fingers that moved
 function playNotesForFingers(movedFingers, fingerPositions) {
+    if (!synthReady) return;
+    
     // Stop currently playing notes
-    if (synth && currentNotes.length > 0) {
-        if (synth.releaseAll) {
-            synth.releaseAll();
-        } else if (synth.triggerRelease) {
-            // For monophonic synths like MonoSynth
-            synth.triggerRelease();
-        }
-        currentNotes = [];
+    if (currentNotes.length > 0) {
+        releaseNotes();
         console.log('Released previous notes');
     }
     
@@ -477,39 +551,36 @@ function playNotesForFingers(movedFingers, fingerPositions) {
         
         // Get the note to play
         const note = currentScale[clampedNoteIndex];
-        notesToPlay.push(note);
+        if (!notesToPlay.includes(note)) {
+            notesToPlay.push(note);
+        }
     }
     
     // Play the notes
     if (notesToPlay.length > 0 && synth) {
         // Add a small delay to ensure previous notes are fully released
         setTimeout(() => {
+            // The camera may have been stopped, or the instrument changed, during the delay
+            if (!isRunning || !synthReady) return;
+            
             try {
-                // Check if the synth is polyphonic or monophonic
-                if (synth.triggerAttack && !synth.triggerAttackRelease) {
-                    // Polyphonic synth
+                // Only polyphonic instruments have releaseAll
+                if (synth.releaseAll) {
                     synth.triggerAttack(notesToPlay);
-                } else if (synth.triggerAttack) {
-                    // Monophonic synth (like bass)
-                    synth.triggerAttack(notesToPlay[0]);
+                    currentNotes = notesToPlay;
                 } else {
-                    console.warn("Unknown synth type, can't trigger attack");
+                    // Monophonic synth (like bass) can only play one note
+                    synth.triggerAttack(notesToPlay[0]);
+                    currentNotes = [notesToPlay[0]];
                 }
-                
-                currentNotes = notesToPlay;
                 isPlaying = true;
                 
                 // Log the notes being played
-                console.log('Playing notes:', notesToPlay.join(', '));
+                console.log('Playing notes:', currentNotes.join(', '));
                 
                 // For bass instrument, automatically release after a short time
                 if (instrumentSelect.value === 'bass') {
-                    setTimeout(() => {
-                        if (synth && synth.triggerRelease && isPlaying) {
-                            synth.triggerRelease();
-                            console.log('Auto-released bass note');
-                        }
-                    }, 800); // Release after 800ms
+                    bassReleaseTimer = setTimeout(releaseNotes, 800);
                 }
             } catch (error) {
                 console.error('Error playing notes:', error);
