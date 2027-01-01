@@ -22,21 +22,35 @@
                 </select>
             </div>
             
+            <div class="control-group">
+                <label for="scale-select">Scale:</label>
+                <select id="scale-select">
+                    <option value="cMajor">C major</option>
+                    <option value="cPentatonic">C pentatonic</option>
+                    <option value="gMajor">G major</option>
+                    <option value="fMajor">F major</option>
+                    <option value="dMinor">D minor</option>
+                    <option value="aMinor">A minor</option>
+                </select>
+            </div>
+            
             <button id="start-btn">Start Camera</button>
             <button id="stop-btn" disabled>Stop</button>
         </div>
         
+        <p id="status" role="status"></p>
+        
         <div class="video-container">
             <video id="webcam" autoplay playsinline></video>
-            <canvas id="output-canvas"></canvas>
+            <canvas id="output-canvas" width="640" height="480"></canvas>
         </div>
         
         <div class="info-panel">
             <h3>Instructions:</h3>
-            <p>1. Select an instrument from the dropdown</p>
+            <p>1. Select an instrument and a scale</p>
             <p>2. Click "Start Camera" to begin</p>
             <p>3. Show your hand to the camera</p>
-            <p>4. Move your fingers to play different notes</p>
+            <p>4. Move your fingers to play notes. The band your fingertip is in sets the note: higher is higher pitched</p>
             <div id="debug-info"></div>
         </div>
     </div>
